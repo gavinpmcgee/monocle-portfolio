@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import * as THREE from "three";
 
+// Number of placeholder image slides shown per project in the in-scene slider.
+const SLIDE_COUNT = 3;
+
 export default function CaveWebGL() {
   const mountRef = useRef(null);
   const scrollRef = useRef(0);
@@ -15,6 +18,7 @@ export default function CaveWebGL() {
     transitionProgress: 0,
     returnScrollT: 0,
     hoveredPanel: -1,
+    viewingSlide: 0,
   });
 
   const [viewingProject, setViewingProject] = useState(null);
@@ -398,12 +402,17 @@ export default function CaveWebGL() {
 
     portfolioItems.forEach((item, idx) => {
       const normalCanvas = buildPanelCanvas(item, false);
-      const detailCanvas = buildPanelCanvas(item, true);
 
       const normalTex = new THREE.CanvasTexture(normalCanvas);
       normalTex.minFilter = THREE.LinearFilter;
-      const detailTex = new THREE.CanvasTexture(detailCanvas);
-      detailTex.minFilter = THREE.LinearFilter;
+
+      // Dynamic canvas the in-scene slider draws each slide onto.
+      const slideCanvas = document.createElement("canvas");
+      slideCanvas.width = 800;
+      slideCanvas.height = 550;
+      const slideCtx = slideCanvas.getContext("2d");
+      const slideTex = new THREE.CanvasTexture(slideCanvas);
+      slideTex.minFilter = THREE.LinearFilter;
 
       const panelMat = new THREE.MeshStandardMaterial({
         map: normalTex,
@@ -427,9 +436,10 @@ export default function CaveWebGL() {
       panelMesh.position.copy(pos).addScaledVector(right, side * 3.85);
       panelMesh.position.y += 0.3;
 
-      // Face inward
+      // Face inward — lookAt already points the readable front face toward the
+      // cave centre (and the viewing camera), so no extra flip is needed. The
+      // old `rotateY(Math.PI)` on one side showed the mirrored back face.
       panelMesh.lookAt(pos);
-      if (side < 0) panelMesh.rotateY(Math.PI);
 
       // Compute the panel's inward-facing normal for camera positioning
       const panelNormal = new THREE.Vector3().subVectors(pos, panelMesh.position).normalize();
@@ -444,10 +454,151 @@ export default function CaveWebGL() {
       panelMeshes.push(panelMesh);
       panels.push({
         mesh: panelMesh, t: item.t, light: panelLight, side,
-        normalTex, detailTex, panelNormal, item,
+        normalTex, slideCanvas, slideCtx, slideTex, panelNormal, item,
         right: right.clone(),
       });
     });
+
+    // ─── IN-SCENE SLIDER: drawing + navigation ───
+    // Paints slide `index` onto a project's panel canvas: a labelled placeholder
+    // image on top, with the project's real title / subtitle / blurb as a caption
+    // below — so the focused view shows the same correct item as the wall
+    // inscription. Swap the image zone for real artwork once available.
+    function drawSlide(panel, index) {
+      const ctx = panel.slideCtx;
+      const item = panel.item;
+      const W = 800, H = 550;
+
+      // Background + frame
+      const bg = ctx.createLinearGradient(0, 0, W, H);
+      bg.addColorStop(0, "#1a130b");
+      bg.addColorStop(1, "#0a0704");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = item.accent + "66";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(16, 16, W - 32, H - 32);
+
+      // ── Placeholder image zone ──
+      const ix = 40, iy = 44, iw = W - 80, ih = 250;
+      ctx.fillStyle = "rgba(255,255,255,0.03)";
+      ctx.fillRect(ix, iy, iw, ih);
+      ctx.strokeStyle = item.accent + "55";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(ix, iy, iw, ih);
+
+      const icx = ix + iw / 2, icy = iy + ih / 2;
+      // Simple framed-picture glyph
+      ctx.strokeStyle = item.accent + "aa";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(icx - 46, icy - 50, 92, 64);
+      ctx.beginPath();
+      ctx.moveTo(icx - 46, icy + 14);
+      ctx.lineTo(icx - 14, icy - 16);
+      ctx.lineTo(icx + 6, icy + 4);
+      ctx.lineTo(icx + 24, icy - 12);
+      ctx.lineTo(icx + 46, icy + 14);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(icx + 22, icy - 30, 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.font = "13px monospace";
+      ctx.fillStyle = item.color + "aa";
+      ctx.fillText(`PLACEHOLDER IMAGE  ·  ${index + 1} / ${SLIDE_COUNT}`, icx, icy + 52);
+
+      // Slide counter, top-right of image
+      ctx.textAlign = "right";
+      ctx.font = "bold 16px monospace";
+      ctx.fillStyle = item.color;
+      ctx.fillText(
+        `${String(index + 1).padStart(2, "0")} / ${String(SLIDE_COUNT).padStart(2, "0")}`,
+        ix + iw - 14, iy + 28
+      );
+
+      // ── Caption: title / subtitle / blurb (the correct item, as on the wall) ──
+      ctx.textAlign = "center";
+      let titleSize = 38;
+      ctx.font = `bold ${titleSize}px Georgia, serif`;
+      while (ctx.measureText(item.title).width > W - 100 && titleSize > 20) {
+        titleSize -= 2;
+        ctx.font = `bold ${titleSize}px Georgia, serif`;
+      }
+      ctx.fillStyle = item.color;
+      ctx.shadowColor = item.accent;
+      ctx.shadowBlur = 16;
+      ctx.fillText(item.title, W / 2, 344);
+      ctx.shadowBlur = 0;
+
+      let y = 372;
+      if (item.subtitle) {
+        ctx.font = "italic 18px Georgia, serif";
+        ctx.fillStyle = item.accent;
+        ctx.fillText(item.subtitle, W / 2, y);
+        y += 14;
+      }
+      ctx.strokeStyle = item.accent + "55";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - 60, y); ctx.lineTo(W / 2 + 60, y); ctx.stroke();
+      y += 26;
+
+      ctx.font = "15px Georgia, serif";
+      ctx.fillStyle = item.color + "cc";
+      (item.body || "").split("\n").forEach((line) => {
+        ctx.fillText(line, W / 2, y);
+        y += 22;
+      });
+
+      // Dot indicators, bottom-center
+      const dotY = H - 22;
+      const gap = 24;
+      const startX = W / 2 - ((SLIDE_COUNT - 1) * gap) / 2;
+      for (let i = 0; i < SLIDE_COUNT; i++) {
+        ctx.beginPath();
+        if (i === index) {
+          ctx.fillStyle = item.accent;
+          ctx.arc(startX + i * gap, dotY, 6, 0, Math.PI * 2);
+        } else {
+          ctx.fillStyle = item.accent + "44";
+          ctx.arc(startX + i * gap, dotY, 4, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+
+      // Arrow buttons — centred on the image zone; clicking the panel's left/right
+      // third (or the ← → keys) navigates (see the click handler).
+      const drawArrow = (cx, pointLeft) => {
+        ctx.beginPath();
+        ctx.arc(cx, icy, 28, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(8,5,3,0.6)";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = item.accent + "bb";
+        ctx.stroke();
+        const ax = 6, ay = 11;
+        ctx.beginPath();
+        ctx.lineWidth = 4;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = item.color;
+        ctx.moveTo(cx + (pointLeft ? ax : -ax), icy - ay);
+        ctx.lineTo(cx + (pointLeft ? -ax : ax), icy);
+        ctx.lineTo(cx + (pointLeft ? ax : -ax), icy + ay);
+        ctx.stroke();
+      };
+      drawArrow(ix + 34, true);       // left  · previous
+      drawArrow(ix + iw - 34, false); // right · next
+
+      panel.slideTex.needsUpdate = true;
+    }
+
+    function goToSlide(delta) {
+      const st = stateRef.current;
+      if (st.viewingIndex < 0) return;
+      st.viewingSlide = (st.viewingSlide + delta + SLIDE_COUNT) % SLIDE_COUNT;
+      drawSlide(panels[st.viewingIndex], st.viewingSlide);
+    }
 
     // ─── AMBIENT ───
     scene.add(new THREE.AmbientLight(0x1a140e, 0.15));
@@ -494,16 +645,29 @@ export default function CaveWebGL() {
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
 
-    // ─── CLICK TO FOCUS ───
+    // ─── CLICK TO FOCUS / NAVIGATE SLIDES ───
     const onClick = (e) => {
       const st = stateRef.current;
-      if (st.mode === "viewing" || st.mode === "transitioning") return;
+      if (st.mode === "transitioning") return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
       raycaster.setFromCamera(mouse, camera);
+
+      // While viewing, click the panel's left/right third to change slides.
+      if (st.mode === "viewing") {
+        const panel = panels[st.viewingIndex];
+        if (panel) {
+          const hit = raycaster.intersectObject(panel.mesh, false)[0];
+          if (hit && hit.uv) {
+            if (hit.uv.x < 0.34) goToSlide(-1);
+            else if (hit.uv.x > 0.66) goToSlide(1);
+          }
+        }
+        return;
+      }
+
       const hits = raycaster.intersectObjects(panelMeshes, false);
 
       if (hits.length > 0) {
@@ -525,9 +689,22 @@ export default function CaveWebGL() {
         st.transitionProgress = 0;
         st.returnScrollT = scrollRef.current;
 
-        // Swap to detail texture
-        panel.mesh.material.map = panel.detailTex;
-        panel.mesh.material.needsUpdate = true;
+        // Swap to the slider texture and render the first slide. Show it as a
+        // self-lit screen: emissive map = slide, white emissive, black diffuse,
+        // so torch/accent lights can't tint or wash out the text.
+        st.viewingSlide = 0;
+        drawSlide(panel, 0);
+        const m = panel.mesh.material;
+        m.map = panel.slideTex;
+        m.emissiveMap = panel.slideTex;
+        m.emissive.set(0xffffff);
+        m.color.set(0x000000);
+        m.emissiveIntensity = 1.0;
+        // Draw the focused panel over the cave geometry so stalactites/rocks
+        // can't cut a dark seam across the slide.
+        m.depthTest = false;
+        panel.mesh.renderOrder = 10;
+        m.needsUpdate = true;
 
         setViewingProject(panel.item);
         setShowExit(false); // Show after transition
@@ -538,10 +715,20 @@ export default function CaveWebGL() {
     // ─── HOVER DETECTION ───
     const onMouseMove = (e) => {
       const st = stateRef.current;
-      if (st.mode !== "walking") return;
       const rect = renderer.domElement.getBoundingClientRect();
       mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      // While viewing, show a pointer over the panel's left/right arrow zones.
+      if (st.mode === "viewing") {
+        raycaster.setFromCamera(mouse, camera);
+        const panel = panels[st.viewingIndex];
+        const hit = panel ? raycaster.intersectObject(panel.mesh, false)[0] : null;
+        const u = hit && hit.uv ? hit.uv.x : null;
+        setCursorStyle(u !== null && (u < 0.34 || u > 0.66) ? "pointer" : "default");
+        return;
+      }
+      if (st.mode !== "walking") return;
       raycaster.setFromCamera(mouse, camera);
       const hits = raycaster.intersectObjects(panelMeshes, false);
       if (hits.length > 0) {
@@ -554,11 +741,12 @@ export default function CaveWebGL() {
     };
     renderer.domElement.addEventListener("mousemove", onMouseMove);
 
-    // ─── ESC KEY ───
+    // ─── KEYBOARD (return + slide navigation) ───
     const onKeyDown = (e) => {
-      if (e.key === "Escape" && stateRef.current.mode === "viewing") {
-        exitClickedRef.current = true;
-      }
+      if (stateRef.current.mode !== "viewing") return;
+      if (e.key === "Escape") exitClickedRef.current = true;
+      else if (e.key === "ArrowRight") goToSlide(1);
+      else if (e.key === "ArrowLeft") goToSlide(-1);
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -590,10 +778,17 @@ export default function CaveWebGL() {
         st.camTarget.copy(returnPos);
         st.lookTarget.copy(returnLook);
 
-        // Restore normal texture
+        // Restore the normal wall-inscription look and hide slider arrows
         const panel = panels[st.viewingIndex];
-        panel.mesh.material.map = panel.normalTex;
-        panel.mesh.material.needsUpdate = true;
+        const m = panel.mesh.material;
+        m.map = panel.normalTex;
+        m.emissiveMap = null;
+        m.emissive.set(panel.item.accent);
+        m.color.set(0xffffff);
+        m.emissiveIntensity = 0.08;
+        m.depthTest = true;
+        panel.mesh.renderOrder = 0;
+        m.needsUpdate = true;
 
         st.viewingIndex = -1;
         setShowExit(false);
@@ -623,7 +818,7 @@ export default function CaveWebGL() {
 
         if (p >= 1) {
           if (st.viewingIndex >= 0) {
-            // Arrived at panel
+            // Arrived at panel — slider is now active
             st.mode = "viewing";
             setShowExit(true);
           } else {
@@ -713,8 +908,9 @@ export default function CaveWebGL() {
         const isViewing = st.mode === "viewing" && st.viewingIndex === i;
         const isHovered = st.mode === "walking" && st.hoveredPanel === i;
         if (isViewing) {
-          p.mesh.material.emissiveIntensity = 0.15 + Math.sin(time * 2) * 0.05;
-          p.light.intensity = 1.2;
+          // Steady, full-bright slide screen — no pulsing tint over the text.
+          p.mesh.material.emissiveIntensity = 1.0;
+          p.light.intensity = 0.4;
         } else if (isHovered) {
           p.mesh.material.emissiveIntensity = 0.2;
           p.light.intensity = 0.8;
@@ -794,53 +990,6 @@ export default function CaveWebGL() {
         </button>
       )}
 
-      {/* Viewing project info bar */}
-      {showExit && viewingProject && (
-        <div
-          style={{
-            position: "absolute",
-            bottom: 0,
-            left: 0,
-            right: 0,
-            zIndex: 20,
-            background: "linear-gradient(180deg, transparent, rgba(5,3,2,0.9) 40%)",
-            padding: "60px 36px 28px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "flex-end",
-          }}
-        >
-          <div>
-            <div style={{
-              fontFamily: "monospace", fontSize: 10, letterSpacing: 3,
-              color: viewingProject.accent + "90", marginBottom: 6,
-            }}>
-              VIEWING PROJECT
-            </div>
-            <div style={{
-              fontFamily: "Georgia, serif", fontSize: 22, letterSpacing: 2,
-              color: viewingProject.color, textShadow: `0 0 30px ${viewingProject.accent}40`,
-            }}>
-              {viewingProject.title}
-            </div>
-            {viewingProject.subtitle && (
-              <div style={{
-                fontFamily: "Georgia, serif", fontSize: 13, fontStyle: "italic",
-                color: viewingProject.accent + "cc", marginTop: 4,
-              }}>
-                {viewingProject.subtitle}
-              </div>
-            )}
-          </div>
-          <div style={{
-            fontFamily: "monospace", fontSize: 10, letterSpacing: 2,
-            color: "rgba(180,140,80,0.3)",
-          }}>
-            ESC TO RETURN
-          </div>
-        </div>
-      )}
-
       {/* End-of-cave contact reveal */}
       <div
         style={{
@@ -852,7 +1001,9 @@ export default function CaveWebGL() {
           alignItems: "center",
           justifyContent: "center",
           textAlign: "center",
-          pointerEvents: atEnd ? "auto" : "none",
+          // Always let wheel/touch pass through to the canvas so the visitor can
+          // scroll back out of the contact screen; only the email link is clickable.
+          pointerEvents: "none",
           opacity: atEnd ? 1 : 0,
           transform: atEnd ? "translateY(0)" : "translateY(24px)",
           transition: "opacity 1.4s ease, transform 1.4s ease",
@@ -900,6 +1051,7 @@ export default function CaveWebGL() {
             letterSpacing: 1,
             color: "#f0dcb0",
             textDecoration: "none",
+            pointerEvents: atEnd ? "auto" : "none",
             borderBottom: "1px solid rgba(255,152,48,0.4)",
             paddingBottom: 3,
             transition: "color 0.3s ease, border-color 0.3s ease, text-shadow 0.3s ease",
