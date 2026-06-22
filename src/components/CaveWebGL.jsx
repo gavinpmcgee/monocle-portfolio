@@ -1,0 +1,865 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import * as THREE from "three";
+
+export default function CaveWebGL() {
+  const mountRef = useRef(null);
+  const scrollRef = useRef(0);
+  const targetScrollRef = useRef(0);
+  const stateRef = useRef({
+    mode: "walking", // "walking" | "transitioning" | "viewing"
+    viewingIndex: -1,
+    camTarget: new THREE.Vector3(),
+    lookTarget: new THREE.Vector3(),
+    camStart: new THREE.Vector3(),
+    lookStart: new THREE.Vector3(),
+    transitionProgress: 0,
+    returnScrollT: 0,
+    hoveredPanel: -1,
+  });
+
+  const [viewingProject, setViewingProject] = useState(null);
+  const [showExit, setShowExit] = useState(false);
+  const [cursorStyle, setCursorStyle] = useState("crosshair");
+  const exitClickedRef = useRef(false);
+
+  const handleExit = useCallback(() => {
+    exitClickedRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    // ─── RENDERER ───
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.8;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050302);
+    scene.fog = new THREE.FogExp2(0x050302, 0.06);
+
+    const camera = new THREE.PerspectiveCamera(65, container.clientWidth / container.clientHeight, 0.1, 200);
+
+    // Raycaster
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+
+    // ─── CAVE PATH ───
+    const curvePoints = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(1, 0.3, -8),
+      new THREE.Vector3(-1.5, -0.2, -18),
+      new THREE.Vector3(0.5, 0.5, -28),
+      new THREE.Vector3(-1, -0.1, -38),
+      new THREE.Vector3(1.5, 0.3, -48),
+      new THREE.Vector3(-0.5, -0.3, -58),
+      new THREE.Vector3(0.8, 0.2, -68),
+      new THREE.Vector3(-1, 0.4, -78),
+      new THREE.Vector3(0, 0, -88),
+      new THREE.Vector3(0.5, -0.2, -98),
+      new THREE.Vector3(-0.8, 0.3, -108),
+    ];
+    const cavePath = new THREE.CatmullRomCurve3(curvePoints, false, "catmullrom", 0.5);
+
+    // ─── CAVE TUNNEL ───
+    const tubeGeo = new THREE.TubeGeometry(cavePath, 300, 4.5, 24, false);
+    const caveMat = new THREE.MeshStandardMaterial({
+      color: 0x1a140e,
+      roughness: 0.95,
+      metalness: 0.05,
+      side: THREE.BackSide,
+    });
+
+    const bumpCanvas = document.createElement("canvas");
+    bumpCanvas.width = 512; bumpCanvas.height = 512;
+    const bCtx = bumpCanvas.getContext("2d");
+    bCtx.fillStyle = "#808080";
+    bCtx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 3000; i++) {
+      const x = Math.random() * 512, y = Math.random() * 512;
+      const r = 1 + Math.random() * 4;
+      const v = Math.floor(100 + Math.random() * 80);
+      bCtx.fillStyle = `rgb(${v},${v},${v})`;
+      bCtx.beginPath(); bCtx.arc(x, y, r, 0, Math.PI * 2); bCtx.fill();
+    }
+    for (let i = 0; i < 200; i++) {
+      const x = Math.random() * 512, y = Math.random() * 512;
+      const r = 5 + Math.random() * 15;
+      const v = Math.floor(80 + Math.random() * 100);
+      bCtx.fillStyle = `rgb(${v},${v},${v})`;
+      bCtx.beginPath(); bCtx.arc(x, y, r, 0, Math.PI * 2); bCtx.fill();
+    }
+    const bumpTex = new THREE.CanvasTexture(bumpCanvas);
+    bumpTex.wrapS = bumpTex.wrapT = THREE.RepeatWrapping;
+    bumpTex.repeat.set(8, 2);
+    caveMat.bumpMap = bumpTex;
+    caveMat.bumpScale = 0.3;
+
+    const colorCanvas = document.createElement("canvas");
+    colorCanvas.width = 512; colorCanvas.height = 512;
+    const cCtx = colorCanvas.getContext("2d");
+    cCtx.fillStyle = "#1a140e";
+    cCtx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 2000; i++) {
+      const x = Math.random() * 512, y = Math.random() * 512;
+      const r = 1 + Math.random() * 6;
+      const cols = ["#1e1610","#251c14","#151008","#2a2018","#120e08","#302418"];
+      cCtx.fillStyle = cols[Math.floor(Math.random() * cols.length)];
+      cCtx.beginPath(); cCtx.arc(x, y, r, 0, Math.PI * 2); cCtx.fill();
+    }
+    const colorTex = new THREE.CanvasTexture(colorCanvas);
+    colorTex.wrapS = colorTex.wrapT = THREE.RepeatWrapping;
+    colorTex.repeat.set(8, 2);
+    caveMat.map = colorTex;
+
+    const caveMesh = new THREE.Mesh(tubeGeo, caveMat);
+    scene.add(caveMesh);
+
+    // ─── STALACTITES ───
+    const stalGeo = new THREE.ConeGeometry(0.15, 1.2, 6);
+    const stalMat = new THREE.MeshStandardMaterial({ color: 0x2a1f15, roughness: 0.9 });
+    for (let i = 0; i < 180; i++) {
+      const t = Math.random();
+      const pos = cavePath.getPointAt(t);
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 3.8 + Math.random() * 0.5;
+      const isCeiling = Math.random() > 0.4;
+      const offset = new THREE.Vector3(
+        Math.cos(angle) * radius,
+        isCeiling ? Math.abs(Math.sin(angle)) * radius : -Math.abs(Math.sin(angle)) * radius,
+        0
+      );
+      const tangent = cavePath.getTangentAt(t);
+      const up = new THREE.Vector3(0, 1, 0);
+      const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+      const realUp = new THREE.Vector3().crossVectors(right, tangent).normalize();
+      const worldOffset = new THREE.Vector3()
+        .addScaledVector(right, offset.x)
+        .addScaledVector(realUp, offset.y);
+      const stal = new THREE.Mesh(stalGeo, stalMat);
+      const scale = 0.4 + Math.random() * 1.2;
+      stal.scale.set(0.5 + Math.random() * 0.5, scale, 0.5 + Math.random() * 0.5);
+      stal.position.copy(pos).add(worldOffset);
+      if (isCeiling) stal.rotation.z = Math.PI;
+      stal.rotation.x = (Math.random() - 0.5) * 0.3;
+      stal.rotation.y = Math.random() * Math.PI;
+      scene.add(stal);
+    }
+
+    // ─── TORCHES ───
+    const torchPositions = [];
+    const torchLights = [];
+    const torchTs = [0.05, 0.18, 0.32, 0.48, 0.62, 0.78, 0.92];
+
+    torchTs.forEach((t) => {
+      const pos = cavePath.getPointAt(t);
+      const tangent = cavePath.getTangentAt(t);
+      const up = new THREE.Vector3(0, 1, 0);
+      const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const wallPos = pos.clone().addScaledVector(right, side * 3.8);
+      wallPos.y += 1.2;
+
+      const handleGeo = new THREE.CylinderGeometry(0.04, 0.06, 0.6, 6);
+      const handleMat = new THREE.MeshStandardMaterial({ color: 0x3a2510, roughness: 0.8 });
+      const handle = new THREE.Mesh(handleGeo, handleMat);
+      handle.position.copy(wallPos);
+      scene.add(handle);
+
+      const wrapGeo = new THREE.CylinderGeometry(0.1, 0.08, 0.15, 8);
+      const wrapMat = new THREE.MeshStandardMaterial({ color: 0x5a3a1a, roughness: 0.7 });
+      const wrap = new THREE.Mesh(wrapGeo, wrapMat);
+      wrap.position.copy(wallPos).add(new THREE.Vector3(0, 0.35, 0));
+      scene.add(wrap);
+
+      const light = new THREE.PointLight(0xff8820, 3, 12, 1.5);
+      light.position.copy(wallPos).add(new THREE.Vector3(0, 0.6, 0));
+      scene.add(light);
+
+      torchLights.push({ light, baseIntensity: 3 });
+      torchPositions.push(wallPos.clone().add(new THREE.Vector3(0, 0.5, 0)));
+    });
+
+    // ─── FIRE PARTICLES ───
+    const fireCount = 60;
+    const firePerTorch = fireCount;
+    const totalFire = firePerTorch * torchPositions.length;
+    const fireGeo = new THREE.BufferGeometry();
+    const firePosArr = new Float32Array(totalFire * 3);
+    const fireSizes = new Float32Array(totalFire);
+    const fireAlphas = new Float32Array(totalFire);
+    const fireVelocities = [];
+
+    for (let t = 0; t < torchPositions.length; t++) {
+      const tp = torchPositions[t];
+      for (let i = 0; i < firePerTorch; i++) {
+        const idx = t * firePerTorch + i;
+        firePosArr[idx * 3] = tp.x + (Math.random() - 0.5) * 0.15;
+        firePosArr[idx * 3 + 1] = tp.y + Math.random() * 0.4;
+        firePosArr[idx * 3 + 2] = tp.z + (Math.random() - 0.5) * 0.15;
+        fireSizes[idx] = 0.08 + Math.random() * 0.12;
+        fireAlphas[idx] = Math.random();
+        fireVelocities.push({
+          x: (Math.random() - 0.5) * 0.01, y: 0.01 + Math.random() * 0.02,
+          z: (Math.random() - 0.5) * 0.01, life: Math.random(), torchIdx: t,
+        });
+      }
+    }
+    fireGeo.setAttribute("position", new THREE.BufferAttribute(firePosArr, 3));
+    fireGeo.setAttribute("size", new THREE.BufferAttribute(fireSizes, 1));
+    fireGeo.setAttribute("alpha", new THREE.BufferAttribute(fireAlphas, 1));
+
+    const fireMatShader = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: {},
+      vertexShader: `
+        attribute float size; attribute float alpha; varying float vAlpha;
+        void main() {
+          vAlpha = alpha;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * (200.0 / -mvPos.z);
+          gl_Position = projectionMatrix * mvPos;
+        }`,
+      fragmentShader: `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5) * 2.0;
+          if (d > 1.0) discard;
+          float falloff = 1.0 - d * d;
+          vec3 col = mix(vec3(1.0, 0.85, 0.3), vec3(1.0, 0.3, 0.05), d);
+          gl_FragColor = vec4(col, falloff * vAlpha * 0.7);
+        }`,
+    });
+    scene.add(new THREE.Points(fireGeo, fireMatShader));
+
+    // ─── WATER DRIP PARTICLES ───
+    const waterCount = 200;
+    const waterGeo = new THREE.BufferGeometry();
+    const waterPosArr = new Float32Array(waterCount * 3);
+    const waterSizes = new Float32Array(waterCount);
+    const waterAlphas = new Float32Array(waterCount);
+    const waterVels = [];
+
+    for (let i = 0; i < waterCount; i++) {
+      const t = Math.random();
+      const pos = cavePath.getPointAt(t);
+      waterPosArr[i*3] = pos.x + (Math.random()-0.5)*4;
+      waterPosArr[i*3+1] = pos.y + 3 + Math.random()*1.5;
+      waterPosArr[i*3+2] = pos.z + (Math.random()-0.5)*2;
+      waterSizes[i] = 0.03 + Math.random()*0.05;
+      waterAlphas[i] = 0.3 + Math.random()*0.5;
+      waterVels.push({
+        vy: -0.005 - Math.random()*0.015,
+        startY: waterPosArr[i*3+1], baseX: waterPosArr[i*3],
+        baseZ: waterPosArr[i*3+2], phase: Math.random()*Math.PI*2, t,
+      });
+    }
+    waterGeo.setAttribute("position", new THREE.BufferAttribute(waterPosArr, 3));
+    waterGeo.setAttribute("size", new THREE.BufferAttribute(waterSizes, 1));
+    waterGeo.setAttribute("alpha", new THREE.BufferAttribute(waterAlphas, 1));
+
+    const waterMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      vertexShader: `
+        attribute float size; attribute float alpha; varying float vAlpha;
+        void main() {
+          vAlpha = alpha;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * (150.0 / -mvPos.z);
+          gl_Position = projectionMatrix * mvPos;
+        }`,
+      fragmentShader: `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5) * 2.0;
+          if (d > 1.0) discard;
+          float falloff = 1.0 - d;
+          vec3 col = mix(vec3(0.5, 0.8, 0.95), vec3(0.3, 0.6, 0.85), d);
+          gl_FragColor = vec4(col, falloff * vAlpha * 0.6);
+        }`,
+    });
+    scene.add(new THREE.Points(waterGeo, waterMat));
+
+    // ─── PORTFOLIO PANELS ───
+    const portfolioItems = [
+      { t: 0.1, title: "MONOCLE", subtitle: "Creative Studio",
+        body: "Boutique agency for established brands,\nfamily businesses & civic organizations.\nRowayton, CT · Est. 2024",
+        detail: "Web development, brand identity, social media\nmanagement, pitch decks, and integrated\nmarketing on a retainer model.\n\nBuilt with AI-native workflows from day one.\nServing HNW families, wholesale brands,\nand coastal New England communities.",
+        color: "#e8d5a8", accent: "#ff9930" },
+      { t: 0.22, title: "THE MICHAEL JAMES GROUP", subtitle: "Luxury Concierge",
+        body: "Full brand identity, landing page &\nmessaging framework for an elite\nglobal travel firm. 40+ countries.",
+        detail: "Member-based global concierge with 18+\nyears of experience. Luxury landing page,\ncomprehensive brand messaging framework,\nwireframe deck, animated scroll route.\n\nDirect, quietly wealthy, non-salesy tone\ntargeting multigenerational HNW families.",
+        color: "#d4c4a0", accent: "#c8a050" },
+      { t: 0.35, title: "CAMPBELL POSTPARTUM", subtitle: "Brand Launch",
+        body: "Podcast to commercial brand.\nNaming, identity, Shopify store,\npitch deck & recovery legging launch.",
+        detail: "Evolving the C-Section Experience podcast\ninto Campbell Postpartum Recovery.\n\nDebut recovery legging with integrated\nclinical abdominal binder. Shopify Liquid\npre-sale pages, pitch deck, and full\nbrand identity with Scrapbook Noir aesthetic.",
+        color: "#c8dab0", accent: "#8cb860" },
+      { t: 0.48, title: "STAMFORD HARBOR LIGHTHOUSE", subtitle: "Interactive Experience",
+        body: "3D Three.js lighthouse, underwater\ndive experience, donation flow &\ncampaign content for preservation.",
+        detail: "Full website with Three.js 3D model,\ninteractive underwater dive, donation flow,\nmission copy, blog rewrites, corporate\nsponsorship materials, and QR codes.\n\nGiving Tuesday campaign, progress reports,\nand Lighthouse Social event planning.",
+        color: "#a8c8e0", accent: "#5090c0" },
+      { t: 0.6, title: "ROWAYTON SIXTH TAXING DISTRICT", subtitle: "Civic Platform",
+        body: "Complete website overhaul. Property\npages, history timeline, CMS\narchitecture for all facilities.",
+        detail: "Content for Bayley Beach, Dog Park,\nCommunity Center, Train Station,\nPinkney Park, RAC, RFD, and parking.\n\nHistory timeline, community values copy,\nWebflow CMS setup, and form\ntroubleshooting across all properties.",
+        color: "#d0b8a0", accent: "#a07850" },
+      { t: 0.72, title: "POCKET PARROT", subtitle: "SaaS Product",
+        body: "Chrome extension clipboard manager.\nSupabase, RevenueCat, Stripe,\nlicense system & animated demos.",
+        detail: "Full SaaS product shipped end-to-end.\nSupabase backend, RevenueCat billing,\nStripe integration, license key system.\n\nAnimated landing page demos, Chrome\nWeb Store deployment, and complete\nuser onboarding flow.",
+        color: "#a8d8b8", accent: "#40b070" },
+      { t: 0.84, title: "PORCHFEST 2026", subtitle: "Community Event",
+        body: "Event branding, animated promo,\nposter system, QR artist pages\n& full event website.",
+        detail: "June 6 community music festival.\nFull event site, animated promo video,\nAI-generated poster design system,\nemail campaign drafts, and QR-coded\nartist pages.\n\nPart of Rowayton's vibrant local\nmusic and community culture.",
+        color: "#d8b8d0", accent: "#b060a0" },
+      { t: 0.94, title: "CAPABILITIES", subtitle: "",
+        body: "Web Development · Brand Identity\nSocial Media · Pitch Decks\nAI Consulting · Integrated Marketing",
+        detail: "Webflow · Shopify · Custom JS · Three.js\nBrand Strategy · Visual Systems · Voice\nContent · Management · Meta Campaigns\nInvestor · Sales · Internal Decks\n\nIn-person AI consulting and training\nfor C-Suite executives using locally-run\nprivate AI models.",
+        color: "#e8d5a8", accent: "#ff8820" },
+    ];
+
+    // Build two textures per panel: normal + focused (detailed)
+    function buildPanelCanvas(item, detailed) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 800; canvas.height = 540;
+      const ctx = canvas.getContext("2d");
+
+      // Background
+      ctx.fillStyle = "rgba(12,9,6,0.92)";
+      ctx.fillRect(0, 0, 800, 540);
+
+      // Outer border
+      ctx.strokeStyle = item.accent + (detailed ? "70" : "40");
+      ctx.lineWidth = detailed ? 2.5 : 2;
+      ctx.strokeRect(15, 15, 770, 510);
+
+      // Inner border
+      ctx.strokeStyle = item.accent + "20";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(22, 22, 756, 496);
+
+      // Corner marks
+      ctx.strokeStyle = item.accent + "60";
+      ctx.lineWidth = 1.5;
+      [[28,38,28,28,38,28],[762,28,772,28,772,38],[28,502,28,512,38,512],[762,512,772,512,772,502]]
+        .forEach(([x1,y1,x2,y2,x3,y3]) => {
+          ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.lineTo(x3,y3); ctx.stroke();
+        });
+
+      // Title
+      ctx.font = `bold ${detailed ? 32 : 28}px Georgia, serif`;
+      ctx.fillStyle = item.color;
+      ctx.textAlign = "left";
+      ctx.shadowColor = item.accent;
+      ctx.shadowBlur = detailed ? 25 : 15;
+      ctx.fillText(item.title, 45, 75);
+      ctx.shadowBlur = 0;
+
+      // Subtitle
+      if (item.subtitle) {
+        ctx.font = `italic ${detailed ? 18 : 16}px Georgia, serif`;
+        ctx.fillStyle = item.accent;
+        ctx.fillText(item.subtitle, 45, 108);
+      }
+
+      // Divider
+      ctx.strokeStyle = item.accent + "50";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(45, 128); ctx.lineTo(detailed ? 500 : 350, 128); ctx.stroke();
+
+      // Body
+      const bodyText = detailed ? item.detail : item.body;
+      ctx.font = `${detailed ? 17 : 16}px Georgia, serif`;
+      ctx.fillStyle = item.color + (detailed ? "dd" : "cc");
+      const lines = bodyText.split("\n");
+      lines.forEach((line, li) => {
+        ctx.fillText(line, 45, 162 + li * (detailed ? 30 : 28));
+      });
+
+      // "Viewing" badge
+      if (detailed) {
+        ctx.font = "11px monospace";
+        ctx.fillStyle = item.accent + "80";
+        ctx.textAlign = "right";
+        ctx.fillText("▸ PRESS ESC OR CLICK ✕ TO RETURN", 755, 500);
+      }
+
+      return canvas;
+    }
+
+    const panels = [];
+    const panelMeshes = []; // for raycasting
+
+    portfolioItems.forEach((item, idx) => {
+      const normalCanvas = buildPanelCanvas(item, false);
+      const detailCanvas = buildPanelCanvas(item, true);
+
+      const normalTex = new THREE.CanvasTexture(normalCanvas);
+      normalTex.minFilter = THREE.LinearFilter;
+      const detailTex = new THREE.CanvasTexture(detailCanvas);
+      detailTex.minFilter = THREE.LinearFilter;
+
+      const panelMat = new THREE.MeshStandardMaterial({
+        map: normalTex,
+        transparent: true,
+        roughness: 0.7,
+        emissive: new THREE.Color(item.accent),
+        emissiveIntensity: 0.08,
+        side: THREE.DoubleSide,
+      });
+
+      const panelGeo = new THREE.PlaneGeometry(3.2, 2.2);
+      const panelMesh = new THREE.Mesh(panelGeo, panelMat);
+
+      // Position on cave wall
+      const pos = cavePath.getPointAt(item.t);
+      const tangent = cavePath.getTangentAt(item.t);
+      const up = new THREE.Vector3(0, 1, 0);
+      const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      const side = idx % 2 === 0 ? 1 : -1;
+      panelMesh.position.copy(pos).addScaledVector(right, side * 3.85);
+      panelMesh.position.y += 0.3;
+
+      // Face inward
+      panelMesh.lookAt(pos);
+      if (side < 0) panelMesh.rotateY(Math.PI);
+
+      // Compute the panel's inward-facing normal for camera positioning
+      const panelNormal = new THREE.Vector3().subVectors(pos, panelMesh.position).normalize();
+
+      // Gentle glow light
+      const panelLight = new THREE.PointLight(new THREE.Color(item.accent), 0.3, 5, 2);
+      panelLight.position.copy(panelMesh.position);
+      scene.add(panelLight);
+
+      scene.add(panelMesh);
+      panelMesh.userData = { panelIndex: idx };
+      panelMeshes.push(panelMesh);
+      panels.push({
+        mesh: panelMesh, t: item.t, light: panelLight, side,
+        normalTex, detailTex, panelNormal, item,
+        right: right.clone(),
+      });
+    });
+
+    // ─── AMBIENT ───
+    scene.add(new THREE.AmbientLight(0x1a140e, 0.15));
+
+    // ─── WATER POOLS ───
+    for (let i = 0; i < 8; i++) {
+      const t = 0.1 + (i/8)*0.8;
+      const pos = cavePath.getPointAt(t);
+      const poolGeo = new THREE.CircleGeometry(0.3 + Math.random()*0.5, 16);
+      const poolMat = new THREE.MeshStandardMaterial({
+        color: 0x1a3040, roughness: 0.1, metalness: 0.4, transparent: true, opacity: 0.5,
+      });
+      const pool = new THREE.Mesh(poolGeo, poolMat);
+      pool.position.set(pos.x+(Math.random()-0.5)*3, pos.y-4, pos.z+(Math.random()-0.5)*2);
+      pool.rotation.x = -Math.PI/2;
+      scene.add(pool);
+    }
+
+    // ─── SCROLL ───
+    const onWheel = (e) => {
+      e.preventDefault();
+      if (stateRef.current.mode !== "walking") return;
+      targetScrollRef.current += e.deltaY * 0.0003;
+      targetScrollRef.current = Math.max(0, Math.min(0.97, targetScrollRef.current));
+    };
+    container.addEventListener("wheel", onWheel, { passive: false });
+
+    let touchY = 0;
+    const onTouchStart = (e) => { touchY = e.touches[0].clientY; };
+    const onTouchMove = (e) => {
+      e.preventDefault();
+      if (stateRef.current.mode !== "walking") return;
+      const dy = touchY - e.touches[0].clientY;
+      touchY = e.touches[0].clientY;
+      targetScrollRef.current += dy * 0.0008;
+      targetScrollRef.current = Math.max(0, Math.min(0.97, targetScrollRef.current));
+    };
+    container.addEventListener("touchstart", onTouchStart, { passive: true });
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+
+    // ─── CLICK TO FOCUS ───
+    const onClick = (e) => {
+      const st = stateRef.current;
+      if (st.mode === "viewing" || st.mode === "transitioning") return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      raycaster.setFromCamera(mouse, camera);
+      const hits = raycaster.intersectObjects(panelMeshes, false);
+
+      if (hits.length > 0) {
+        const idx = hits[0].object.userData.panelIndex;
+        const panel = panels[idx];
+
+        // Save current camera state
+        st.camStart.copy(camera.position);
+        const currentLook = cavePath.getPointAt(Math.min(scrollRef.current + 0.03, 0.999));
+        st.lookStart.copy(currentLook);
+
+        // Compute target: position camera 2.2 units in front of panel
+        st.camTarget.copy(panel.mesh.position).addScaledVector(panel.panelNormal, 2.2);
+        st.camTarget.y = panel.mesh.position.y;
+        st.lookTarget.copy(panel.mesh.position);
+
+        st.mode = "transitioning";
+        st.viewingIndex = idx;
+        st.transitionProgress = 0;
+        st.returnScrollT = scrollRef.current;
+
+        // Swap to detail texture
+        panel.mesh.material.map = panel.detailTex;
+        panel.mesh.material.needsUpdate = true;
+
+        setViewingProject(panel.item);
+        setShowExit(false); // Show after transition
+      }
+    };
+    renderer.domElement.addEventListener("click", onClick);
+
+    // ─── HOVER DETECTION ───
+    const onMouseMove = (e) => {
+      const st = stateRef.current;
+      if (st.mode !== "walking") return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+      const hits = raycaster.intersectObjects(panelMeshes, false);
+      if (hits.length > 0) {
+        setCursorStyle("pointer");
+        st.hoveredPanel = hits[0].object.userData.panelIndex;
+      } else {
+        setCursorStyle("crosshair");
+        st.hoveredPanel = -1;
+      }
+    };
+    renderer.domElement.addEventListener("mousemove", onMouseMove);
+
+    // ─── ESC KEY ───
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" && stateRef.current.mode === "viewing") {
+        exitClickedRef.current = true;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    // ─── EASING ───
+    const easeInOutCubic = (x) => x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x+2,3)/2;
+
+    // ─── ANIMATION ───
+    const clock = new THREE.Clock();
+    const tmpPos = new THREE.Vector3();
+    const tmpLook = new THREE.Vector3();
+
+    const animate = () => {
+      const dt = clock.getDelta();
+      const time = clock.getElapsedTime();
+      const st = stateRef.current;
+
+      // Handle exit request
+      if (exitClickedRef.current && st.mode === "viewing") {
+        exitClickedRef.current = false;
+        st.mode = "transitioning";
+        st.transitionProgress = 0;
+
+        // Swap targets: go back to path
+        const returnPos = cavePath.getPointAt(Math.max(0.005, Math.min(0.995, st.returnScrollT)));
+        const returnLook = cavePath.getPointAt(Math.min(st.returnScrollT + 0.03, 0.999));
+
+        st.camStart.copy(camera.position);
+        st.lookStart.copy(st.lookTarget);
+        st.camTarget.copy(returnPos);
+        st.lookTarget.copy(returnLook);
+
+        // Restore normal texture
+        const panel = panels[st.viewingIndex];
+        panel.mesh.material.map = panel.normalTex;
+        panel.mesh.material.needsUpdate = true;
+
+        st.viewingIndex = -1;
+        setShowExit(false);
+        setViewingProject(null);
+      }
+
+      // ─── CAMERA LOGIC ───
+      if (st.mode === "walking") {
+        scrollRef.current += (targetScrollRef.current - scrollRef.current) * 0.04;
+        const t = Math.max(0.005, Math.min(0.995, scrollRef.current));
+        const camPos = cavePath.getPointAt(t);
+        const lookT = Math.min(t + 0.03, 0.999);
+        const lookPos = cavePath.getPointAt(lookT);
+        camera.position.copy(camPos);
+        camera.lookAt(lookPos);
+      }
+      else if (st.mode === "transitioning") {
+        st.transitionProgress += dt * 0.7; // ~1.4s transition
+        const p = Math.min(st.transitionProgress, 1);
+        const ep = easeInOutCubic(p);
+
+        tmpPos.lerpVectors(st.camStart, st.camTarget, ep);
+        camera.position.copy(tmpPos);
+
+        tmpLook.lerpVectors(st.lookStart, st.lookTarget, ep);
+        camera.lookAt(tmpLook);
+
+        if (p >= 1) {
+          if (st.viewingIndex >= 0) {
+            // Arrived at panel
+            st.mode = "viewing";
+            setShowExit(true);
+          } else {
+            // Returned to walking
+            st.mode = "walking";
+          }
+        }
+      }
+      else if (st.mode === "viewing") {
+        // Subtle idle sway
+        const swayX = Math.sin(time * 0.3) * 0.03;
+        const swayY = Math.cos(time * 0.4) * 0.02;
+        camera.position.x = st.camTarget.x + swayX;
+        camera.position.y = st.camTarget.y + swayY;
+        camera.lookAt(panels[st.viewingIndex].mesh.position);
+      }
+
+      // ─── TORCH FLICKER ───
+      torchLights.forEach((tl, i) => {
+        tl.light.intensity = tl.baseIntensity + Math.sin(time*8+i*2.3)*0.8 + Math.sin(time*13+i)*0.4;
+      });
+
+      // ─── FIRE PARTICLES ───
+      const fPos = fireGeo.attributes.position.array;
+      const fAlpha = fireGeo.attributes.alpha.array;
+      for (let i = 0; i < totalFire; i++) {
+        const v = fireVelocities[i];
+        v.life -= dt * (0.8 + Math.random()*0.5);
+        if (v.life <= 0) {
+          const tp = torchPositions[v.torchIdx];
+          fPos[i*3] = tp.x + (Math.random()-0.5)*0.12;
+          fPos[i*3+1] = tp.y;
+          fPos[i*3+2] = tp.z + (Math.random()-0.5)*0.12;
+          v.x = (Math.random()-0.5)*0.008;
+          v.y = 0.008 + Math.random()*0.015;
+          v.z = (Math.random()-0.5)*0.008;
+          v.life = 0.6 + Math.random()*0.6;
+          fAlpha[i] = 0.8 + Math.random()*0.2;
+        } else {
+          fPos[i*3] += v.x + Math.sin(time*10+i)*0.002;
+          fPos[i*3+1] += v.y;
+          fPos[i*3+2] += v.z + Math.cos(time*10+i)*0.002;
+          fAlpha[i] = v.life * 0.9;
+        }
+      }
+      fireGeo.attributes.position.needsUpdate = true;
+      fireGeo.attributes.alpha.needsUpdate = true;
+
+      // ─── WATER DROPS ───
+      const wPos = waterGeo.attributes.position.array;
+      const wAlpha = waterGeo.attributes.alpha.array;
+      for (let i = 0; i < waterCount; i++) {
+        const v = waterVels[i];
+        v.vy -= 0.0003;
+        wPos[i*3+1] += v.vy;
+        wPos[i*3] = v.baseX + Math.sin(time*0.5+v.phase)*0.02;
+        const fallen = v.startY - wPos[i*3+1];
+        if (fallen > 7 || wPos[i*3+1] < cavePath.getPointAt(v.t).y - 4.5) {
+          const newT = Math.random();
+          const newPos = cavePath.getPointAt(newT);
+          wPos[i*3] = newPos.x + (Math.random()-0.5)*4;
+          wPos[i*3+1] = newPos.y + 3 + Math.random()*1.5;
+          wPos[i*3+2] = newPos.z + (Math.random()-0.5)*2;
+          v.vy = -0.005 - Math.random()*0.01;
+          v.startY = wPos[i*3+1]; v.baseX = wPos[i*3]; v.t = newT;
+          v.phase = Math.random()*Math.PI*2;
+          wAlpha[i] = 0.3 + Math.random()*0.5;
+        }
+      }
+      waterGeo.attributes.position.needsUpdate = true;
+      waterGeo.attributes.alpha.needsUpdate = true;
+
+      // ─── PANEL GLOW ───
+      const camT = scrollRef.current;
+      panels.forEach((p, i) => {
+        const isViewing = st.mode === "viewing" && st.viewingIndex === i;
+        const isHovered = st.mode === "walking" && st.hoveredPanel === i;
+        if (isViewing) {
+          p.mesh.material.emissiveIntensity = 0.15 + Math.sin(time * 2) * 0.05;
+          p.light.intensity = 1.2;
+        } else if (isHovered) {
+          p.mesh.material.emissiveIntensity = 0.2;
+          p.light.intensity = 0.8;
+        } else {
+          const dist = Math.abs(p.t - camT);
+          const glow = Math.max(0, 1 - dist*8);
+          p.mesh.material.emissiveIntensity = 0.05 + glow*0.15;
+          p.light.intensity = 0.1 + glow*0.5;
+        }
+      });
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    };
+    animate();
+
+    // ─── RESIZE ───
+    const onResize = () => {
+      const w = container.clientWidth, h = container.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    window.addEventListener("resize", onResize);
+
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", onKeyDown);
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("touchstart", onTouchStart);
+      container.removeEventListener("touchmove", onTouchMove);
+      renderer.domElement.removeEventListener("click", onClick);
+      renderer.domElement.removeEventListener("mousemove", onMouseMove);
+      renderer.dispose();
+      if (container.contains(renderer.domElement)) container.removeChild(renderer.domElement);
+    };
+  }, []);
+
+  return (
+    <div style={{ width: "100%", height: "100vh", position: "relative", background: "#050302" }}>
+      <div ref={mountRef} style={{ width: "100%", height: "100%", cursor: cursorStyle }} />
+
+      {/* Exit button */}
+      {showExit && (
+        <button
+          onClick={handleExit}
+          style={{
+            position: "absolute",
+            top: 28,
+            right: 28,
+            zIndex: 20,
+            background: "rgba(15,12,8,0.85)",
+            border: `1px solid ${viewingProject?.accent || '#b48c50'}60`,
+            color: viewingProject?.color || "#e8d5a8",
+            fontFamily: "Georgia, serif",
+            fontSize: 13,
+            letterSpacing: 3,
+            padding: "12px 24px",
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            transition: "all 0.3s ease",
+            backdropFilter: "blur(8px)",
+          }}
+          onMouseEnter={(e) => {
+            e.target.style.borderColor = (viewingProject?.accent || '#b48c50') + 'bb';
+            e.target.style.boxShadow = `0 0 20px ${viewingProject?.accent || '#b48c50'}30`;
+          }}
+          onMouseLeave={(e) => {
+            e.target.style.borderColor = (viewingProject?.accent || '#b48c50') + '60';
+            e.target.style.boxShadow = 'none';
+          }}
+        >
+          <span style={{ fontSize: 16 }}>✕</span>
+          <span>RETURN</span>
+        </button>
+      )}
+
+      {/* Viewing project info bar */}
+      {showExit && viewingProject && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: 0,
+            left: 0,
+            right: 0,
+            zIndex: 20,
+            background: "linear-gradient(180deg, transparent, rgba(5,3,2,0.9) 40%)",
+            padding: "60px 36px 28px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-end",
+          }}
+        >
+          <div>
+            <div style={{
+              fontFamily: "monospace", fontSize: 10, letterSpacing: 3,
+              color: viewingProject.accent + "90", marginBottom: 6,
+            }}>
+              VIEWING PROJECT
+            </div>
+            <div style={{
+              fontFamily: "Georgia, serif", fontSize: 22, letterSpacing: 2,
+              color: viewingProject.color, textShadow: `0 0 30px ${viewingProject.accent}40`,
+            }}>
+              {viewingProject.title}
+            </div>
+            {viewingProject.subtitle && (
+              <div style={{
+                fontFamily: "Georgia, serif", fontSize: 13, fontStyle: "italic",
+                color: viewingProject.accent + "cc", marginTop: 4,
+              }}>
+                {viewingProject.subtitle}
+              </div>
+            )}
+          </div>
+          <div style={{
+            fontFamily: "monospace", fontSize: 10, letterSpacing: 2,
+            color: "rgba(180,140,80,0.3)",
+          }}>
+            ESC TO RETURN
+          </div>
+        </div>
+      )}
+
+      {/* Scroll HUD (only in walking mode) */}
+      {!showExit && (
+        <div
+          style={{
+            position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)",
+            display: "flex", flexDirection: "column", alignItems: "center", gap: 8,
+            pointerEvents: "none", zIndex: 10,
+          }}
+        >
+          <span style={{
+            fontFamily: "Georgia, serif", fontSize: 11, letterSpacing: 4,
+            color: "rgba(232,213,168,0.35)", textTransform: "uppercase",
+          }}>
+            Scroll to explore · Click inscriptions to examine
+          </span>
+          <svg width="20" height="30" viewBox="0 0 20 30" fill="none" style={{ opacity: 0.3 }}>
+            <rect x="1" y="1" width="18" height="28" rx="9" stroke="#e8d5a8" strokeWidth="1" />
+            <circle cx="10" cy="10" r="2" fill="#e8d5a8">
+              <animate attributeName="cy" values="8;18;8" dur="2s" repeatCount="indefinite" />
+            </circle>
+          </svg>
+        </div>
+      )}
+
+      {/* Title overlay */}
+      <div style={{
+        position: "absolute", top: 24, left: 28,
+        pointerEvents: "none", zIndex: 10,
+        opacity: showExit ? 0.3 : 1,
+        transition: "opacity 0.5s ease",
+      }}>
+        <div style={{ fontFamily: "Georgia, serif", fontSize: 18, color: "rgba(232,213,168,0.6)", letterSpacing: 3 }}>
+          MONOCLE
+        </div>
+        <div style={{ fontFamily: "Georgia, serif", fontSize: 10, color: "rgba(180,140,80,0.3)", letterSpacing: 2, marginTop: 2 }}>
+          CREATIVE STUDIO
+        </div>
+      </div>
+    </div>
+  );
+}
