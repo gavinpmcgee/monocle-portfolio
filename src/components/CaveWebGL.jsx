@@ -20,7 +20,9 @@ export default function CaveWebGL() {
   const [viewingProject, setViewingProject] = useState(null);
   const [showExit, setShowExit] = useState(false);
   const [cursorStyle, setCursorStyle] = useState("crosshair");
+  const [atEnd, setAtEnd] = useState(false);
   const exitClickedRef = useRef(false);
+  const endShownRef = useRef(false);
 
   const handleExit = useCallback(() => {
     exitClickedRef.current = true;
@@ -450,6 +452,12 @@ export default function CaveWebGL() {
     // ─── AMBIENT ───
     scene.add(new THREE.AmbientLight(0x1a140e, 0.15));
 
+    // ─── END-OF-CAVE GLOW (draws the eye toward the contact reveal) ───
+    const endPos = cavePath.getPointAt(0.999);
+    const endGlow = new THREE.PointLight(0xffb050, 0, 14, 2);
+    endGlow.position.copy(endPos);
+    scene.add(endGlow);
+
     // ─── WATER POOLS ───
     for (let i = 0; i < 8; i++) {
       const t = 0.1 + (i/8)*0.8;
@@ -632,6 +640,17 @@ export default function CaveWebGL() {
         camera.position.y = st.camTarget.y + swayY;
         camera.lookAt(panels[st.viewingIndex].mesh.position);
       }
+
+      // ─── END-OF-CAVE CONTACT REVEAL ───
+      // Fade in the contact inscription as the visitor reaches the tunnel's end.
+      const nearEnd = st.mode === "walking" && scrollRef.current > 0.9;
+      if (nearEnd !== endShownRef.current) {
+        endShownRef.current = nearEnd;
+        setAtEnd(nearEnd);
+      }
+      // Warm glow ramps up over the final stretch of the path.
+      const endT = Math.max(0, (scrollRef.current - 0.82) / 0.15);
+      endGlow.intensity = Math.min(1, endT) * 3.5 * (0.85 + Math.sin(time * 5) * 0.15);
 
       // ─── TORCH FLICKER ───
       torchLights.forEach((tl, i) => {
@@ -822,8 +841,110 @@ export default function CaveWebGL() {
         </div>
       )}
 
+      {/* End-of-cave contact reveal */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 15,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          textAlign: "center",
+          pointerEvents: atEnd ? "auto" : "none",
+          opacity: atEnd ? 1 : 0,
+          transform: atEnd ? "translateY(0)" : "translateY(24px)",
+          transition: "opacity 1.4s ease, transform 1.4s ease",
+          background:
+            "radial-gradient(ellipse at center, rgba(20,12,4,0.55) 0%, rgba(5,3,2,0.85) 70%)",
+        }}
+      >
+        <div
+          style={{
+            fontFamily: "monospace",
+            fontSize: 11,
+            letterSpacing: 6,
+            color: "rgba(255,152,48,0.65)",
+            marginBottom: 22,
+            textTransform: "uppercase",
+          }}
+        >
+          ◈ Let's build something ◈
+        </div>
+        <div
+          style={{
+            fontFamily: "Georgia, serif",
+            fontSize: 40,
+            letterSpacing: 4,
+            color: "#e8d5a8",
+            textShadow: "0 0 40px rgba(255,152,48,0.35)",
+          }}
+        >
+          Gavin P. McGee
+        </div>
+        <div
+          style={{
+            width: 120,
+            height: 1,
+            margin: "24px 0",
+            background:
+              "linear-gradient(90deg, transparent, rgba(255,152,48,0.6), transparent)",
+          }}
+        />
+        <a
+          href="mailto:gavinpmcgee@gmail.com"
+          style={{
+            fontFamily: "Georgia, serif",
+            fontSize: 20,
+            letterSpacing: 1,
+            color: "#f0dcb0",
+            textDecoration: "none",
+            borderBottom: "1px solid rgba(255,152,48,0.4)",
+            paddingBottom: 3,
+            transition: "color 0.3s ease, border-color 0.3s ease, text-shadow 0.3s ease",
+          }}
+          onMouseEnter={(e) => {
+            e.target.style.color = "#ffdfa0";
+            e.target.style.borderColor = "rgba(255,152,48,0.9)";
+            e.target.style.textShadow = "0 0 24px rgba(255,152,48,0.5)";
+          }}
+          onMouseLeave={(e) => {
+            e.target.style.color = "#f0dcb0";
+            e.target.style.borderColor = "rgba(255,152,48,0.4)";
+            e.target.style.textShadow = "none";
+          }}
+        >
+          gavinpmcgee@gmail.com
+        </a>
+        <div
+          style={{
+            fontFamily: "Georgia, serif",
+            fontStyle: "italic",
+            fontSize: 15,
+            letterSpacing: 2,
+            color: "rgba(180,140,80,0.75)",
+            marginTop: 18,
+          }}
+        >
+          Rowayton, CT
+        </div>
+        <div
+          style={{
+            fontFamily: "monospace",
+            fontSize: 10,
+            letterSpacing: 3,
+            color: "rgba(180,140,80,0.35)",
+            marginTop: 40,
+            textTransform: "uppercase",
+          }}
+        >
+          ▴ Scroll back to explore the cave
+        </div>
+      </div>
+
       {/* Scroll HUD (only in walking mode) */}
-      {!showExit && (
+      {!showExit && !atEnd && (
         <div
           style={{
             position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)",
