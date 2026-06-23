@@ -25,8 +25,23 @@ export default function CaveWebGL() {
   const [showExit, setShowExit] = useState(false);
   const [cursorStyle, setCursorStyle] = useState("crosshair");
   const [atEnd, setAtEnd] = useState(false);
+  const [showRotate, setShowRotate] = useState(false);
   const exitClickedRef = useRef(false);
   const endShownRef = useRef(false);
+
+  // Prompt mobile visitors to rotate — the cave is built for landscape.
+  useEffect(() => {
+    const isMobileDevice =
+      /Mobi|Android|iPhone|iPod|iPad/i.test(navigator.userAgent) ||
+      (window.matchMedia("(pointer: coarse)").matches &&
+        Math.min(window.innerWidth, window.innerHeight) <= 820);
+    if (!isMobileDevice) return;
+    const portrait = window.matchMedia("(orientation: portrait)");
+    const update = () => setShowRotate(portrait.matches);
+    update();
+    portrait.addEventListener("change", update);
+    return () => portrait.removeEventListener("change", update);
+  }, []);
 
   const handleExit = useCallback(() => {
     exitClickedRef.current = true;
@@ -307,7 +322,6 @@ export default function CaveWebGL() {
         body: "Boutique agency for established brands,\nfamily businesses & civic organizations.\nRowayton, CT · Est. 2024",
         detail: "Web development, brand identity, social media\nmanagement, pitch decks, and integrated\nmarketing on a retainer model.\n\nBuilt with AI-native workflows from day one.\nServing HNW families, wholesale brands,\nand coastal New England communities.",
         color: "#e8d5a8", accent: "#ff9930", images: ["monocle"],
-        imagesMobile: ["monocle-mobile"],
         url: "https://www.rockefellergroup.com" },
       { t: 0.22, title: "THE MICHAEL JAMES GROUP", subtitle: "Luxury Concierge",
         body: "Full brand identity, landing page &\nmessaging framework for an elite\nglobal travel firm. 40+ countries.",
@@ -368,7 +382,7 @@ export default function CaveWebGL() {
         });
 
       // Title
-      ctx.font = `bold ${detailed ? 32 : 28}px "Newake"`;
+      ctx.font = `bold ${detailed ? 32 : 28}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
       ctx.fillStyle = item.color;
       ctx.textAlign = "left";
       ctx.shadowColor = item.accent;
@@ -378,7 +392,7 @@ export default function CaveWebGL() {
 
       // Subtitle
       if (item.subtitle) {
-        ctx.font = `italic ${detailed ? 18 : 16}px "Newake"`;
+        ctx.font = `italic ${detailed ? 18 : 16}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
         ctx.fillStyle = item.accent;
         ctx.fillText(item.subtitle, 45, 108);
       }
@@ -390,7 +404,7 @@ export default function CaveWebGL() {
 
       // Body
       const bodyText = detailed ? item.detail : item.body;
-      ctx.font = `${detailed ? 17 : 16}px "Newake"`;
+      ctx.font = `${detailed ? 17 : 16}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
       ctx.fillStyle = item.color + (detailed ? "dd" : "cc");
       const lines = bodyText.split("\n");
       lines.forEach((line, li) => {
@@ -399,7 +413,7 @@ export default function CaveWebGL() {
 
       // "Viewing" badge
       if (detailed) {
-        ctx.font = "11px Newake";
+        ctx.font = "11px Helvetica Neue, Helvetica, Arial, sans-serif";
         ctx.fillStyle = item.accent + "80";
         ctx.textAlign = "right";
         ctx.fillText("▸ PRESS ESC OR CLICK ✕ TO RETURN", 755, 500);
@@ -619,7 +633,7 @@ export default function CaveWebGL() {
         ctx.strokeRect(16, 16, W - 32, H - 32);
 
         ctx.textAlign = "center";
-        ctx.font = `bold 40px "Newake"`;
+        ctx.font = `bold 40px "Helvetica Neue", Helvetica, Arial, sans-serif`;
         ctx.fillStyle = item.color;
         ctx.shadowColor = item.accent;
         ctx.shadowBlur = 18;
@@ -628,7 +642,7 @@ export default function CaveWebGL() {
 
         let y = 205;
         if (item.subtitle) {
-          ctx.font = "italic 20px Newake";
+          ctx.font = "italic 20px Helvetica Neue, Helvetica, Arial, sans-serif";
           ctx.fillStyle = item.accent;
           ctx.fillText(item.subtitle, W / 2, y);
           y += 18;
@@ -639,7 +653,7 @@ export default function CaveWebGL() {
         ctx.moveTo(W / 2 - 70, y); ctx.lineTo(W / 2 + 70, y); ctx.stroke();
         y += 36;
 
-        ctx.font = "18px Newake";
+        ctx.font = "18px Helvetica Neue, Helvetica, Arial, sans-serif";
         ctx.fillStyle = item.color + "cc";
         (item.detail || item.body || "").split("\n").forEach((line) => {
           ctx.fillText(line, W / 2, y);
@@ -662,9 +676,9 @@ export default function CaveWebGL() {
     // font once it's actually loaded, so re-render those textures when ready.
     if (document.fonts && document.fonts.load) {
       Promise.all([
-        document.fonts.load('28px "Newake"'),
-        document.fonts.load('bold 32px "Newake"'),
-        document.fonts.load('italic 18px "Newake"'),
+        document.fonts.load('28px "Helvetica Neue", Helvetica, Arial, sans-serif'),
+        document.fonts.load('bold 32px "Helvetica Neue", Helvetica, Arial, sans-serif'),
+        document.fonts.load('italic 18px "Helvetica Neue", Helvetica, Arial, sans-serif'),
       ]).then(() => {
         panels.forEach((panel) => {
           panel.normalTex.image = buildPanelCanvas(panel.item, false);
@@ -1053,7 +1067,7 @@ export default function CaveWebGL() {
             background: "rgba(15,12,8,0.85)",
             border: `1px solid ${viewingProject?.accent || '#b48c50'}60`,
             color: viewingProject?.color || "#e8d5a8",
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 13,
             padding: "12px 24px",
             cursor: "pointer",
@@ -1089,7 +1103,7 @@ export default function CaveWebGL() {
             background: "rgba(15,12,8,0.85)",
             border: `1px solid ${viewingProject?.accent || '#b48c50'}60`,
             color: viewingProject?.color || "#e8d5a8",
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 13,
             padding: "12px 24px",
             cursor: "pointer",
@@ -1136,7 +1150,7 @@ export default function CaveWebGL() {
       >
         <div
           style={{
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 11,
             color: "rgba(255,152,48,0.65)",
             marginBottom: 22,
@@ -1147,7 +1161,7 @@ export default function CaveWebGL() {
         </div>
         <div
           style={{
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 40,
             color: "#e8d5a8",
             textShadow: "0 0 40px rgba(255,152,48,0.35)",
@@ -1167,7 +1181,7 @@ export default function CaveWebGL() {
         <a
           href="mailto:gavinpmcgee@gmail.com"
           style={{
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 20,
             color: "#f0dcb0",
             textDecoration: "none",
@@ -1191,7 +1205,7 @@ export default function CaveWebGL() {
         </a>
         <div
           style={{
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontStyle: "italic",
             fontSize: 15,
             color: "rgba(180,140,80,0.75)",
@@ -1202,7 +1216,7 @@ export default function CaveWebGL() {
         </div>
         <div
           style={{
-            fontFamily: "Newake, sans-serif",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
             fontSize: 10,
             color: "rgba(180,140,80,0.35)",
             marginTop: 40,
@@ -1213,44 +1227,86 @@ export default function CaveWebGL() {
         </div>
       </div>
 
-      {/* Scroll HUD (only in walking mode) */}
-      {!showExit && !atEnd && (
-        <div
-          style={{
-            position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)",
-            display: "flex", flexDirection: "column", alignItems: "center", gap: 8,
-            pointerEvents: "none", zIndex: 10,
-          }}
-        >
-          <span style={{
-            fontFamily: "Newake, sans-serif", fontSize: 11,
-            color: "rgba(232,213,168,0.35)", textTransform: "uppercase",
-          }}>
-            Scroll to explore · Click inscriptions to examine
-          </span>
-          <svg width="20" height="30" viewBox="0 0 20 30" fill="none" style={{ opacity: 0.3 }}>
-            <rect x="1" y="1" width="18" height="28" rx="9" stroke="#e8d5a8" strokeWidth="1" />
-            <circle cx="10" cy="10" r="2" fill="#e8d5a8">
-              <animate attributeName="cy" values="8;18;8" dur="2s" repeatCount="indefinite" />
-            </circle>
-          </svg>
-        </div>
-      )}
-
-      {/* Title overlay */}
+      {/* Title overlay + scroll hint */}
       <div style={{
         position: "absolute", top: 24, left: 28,
         pointerEvents: "none", zIndex: 10,
         opacity: showExit ? 0.3 : 1,
         transition: "opacity 0.5s ease",
       }}>
-        <div style={{ fontFamily: "Newake, sans-serif", fontSize: 18, color: "rgba(232,213,168,0.6)" }}>
-          MONOCLE
+        <div style={{ fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif', fontSize: 18, color: "rgba(232,213,168,0.6)" }}>
+          Gavin McGee
         </div>
-        <div style={{ fontFamily: "Newake, sans-serif", fontSize: 10, color: "rgba(180,140,80,0.3)", marginTop: 2 }}>
-          CREATIVE STUDIO
-        </div>
+
+        {/* Scroll hint (only in walking mode), tucked under the name */}
+        {!showExit && !atEnd && (
+          <div style={{
+            display: "flex", flexDirection: "column", alignItems: "flex-start",
+            gap: 8, marginTop: 12,
+          }}>
+            <span style={{
+              fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif', fontSize: 11,
+              color: "rgba(232,213,168,0.35)", textTransform: "uppercase",
+            }}>
+              Scroll to explore · Click inscriptions to examine
+            </span>
+            <svg width="20" height="30" viewBox="0 0 20 30" fill="none" style={{ opacity: 0.3 }}>
+              <rect x="1" y="1" width="18" height="28" rx="9" stroke="#e8d5a8" strokeWidth="1" />
+              <circle cx="10" cy="10" r="2" fill="#e8d5a8">
+                <animate attributeName="cy" values="8;18;8" dur="2s" repeatCount="indefinite" />
+              </circle>
+            </svg>
+          </div>
+        )}
       </div>
+
+      {/* Rotate-device prompt (mobile, portrait) */}
+      {showRotate && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 100,
+            background: "rgba(5,3,2,0.96)",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            textAlign: "center",
+            padding: 32,
+            gap: 26,
+          }}
+        >
+          <svg width="76" height="76" viewBox="0 0 76 76" fill="none" style={{ opacity: 0.85 }}>
+            <rect x="20" y="8" width="36" height="60" rx="6" stroke="#e8d5a8" strokeWidth="2" />
+            <line x1="34" y1="60" x2="42" y2="60" stroke="#e8d5a8" strokeWidth="2" strokeLinecap="round" />
+            <path d="M8 38 a30 30 0 0 1 10 -22" stroke="#ff9930" strokeWidth="2" fill="none" strokeLinecap="round" />
+            <path d="M18 16 l-1 -7 l7 1" stroke="#ff9930" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M68 38 a30 30 0 0 1 -10 22" stroke="#ff9930" strokeWidth="2" fill="none" strokeLinecap="round" />
+            <path d="M58 60 l1 7 l-7 -1" stroke="#ff9930" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <div
+            style={{
+              fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
+              fontSize: 22,
+              color: "#e8d5a8",
+            }}
+          >
+            Please rotate your device
+          </div>
+          <div
+            style={{
+              fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
+              fontSize: 14,
+              lineHeight: 1.5,
+              color: "rgba(232,213,168,0.55)",
+              maxWidth: 280,
+            }}
+          >
+            This experience is optimized for landscape. Turn your screen sideways to explore the cave.
+          </div>
+        </div>
+      )}
     </div>
   );
 }
