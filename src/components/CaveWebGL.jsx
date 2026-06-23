@@ -19,6 +19,12 @@ export default function CaveWebGL() {
     returnScrollT: 0,
     hoveredPanel: -1,
     viewingSlide: 0,
+    // In-scene zoom/pan while examining a panel. zoom 1 = fit; >1 zooms in.
+    // pan is an in-plane offset (world units) along the panel's right/up axes.
+    viewZoom: 1,
+    viewPanX: 0,
+    viewPanY: 0,
+    baseDist: 0, // camera→panel distance that fits the panel (zoom = 1)
   });
 
   const [viewingProject, setViewingProject] = useState(null);
@@ -513,6 +519,13 @@ export default function CaveWebGL() {
       // Compute the panel's inward-facing normal for camera positioning
       const panelNormal = new THREE.Vector3().subVectors(pos, panelMesh.position).normalize();
 
+      // Orthonormal in-plane axes for zoom-pan: up is world-up flattened into the
+      // panel plane; right = up × normal (equals the viewing camera's right vector,
+      // so dragging right pans the view right).
+      const axisUp = new THREE.Vector3(0, 1, 0);
+      axisUp.addScaledVector(panelNormal, -axisUp.dot(panelNormal)).normalize();
+      const axisRight = new THREE.Vector3().crossVectors(axisUp, panelNormal).normalize();
+
       // Gentle glow light
       const panelLight = new THREE.PointLight(new THREE.Color(item.accent), 0.3, 5, 2);
       panelLight.position.copy(panelMesh.position);
@@ -524,7 +537,7 @@ export default function CaveWebGL() {
       panels.push({
         mesh: panelMesh, t: item.t, light: panelLight, side,
         normalTex, slideCanvas, slideCtx, slideTex, panelNormal, item,
-        right: right.clone(),
+        right: right.clone(), axisRight, axisUp,
         // Wall texture shown while walking (screenshot once loaded, else the
         // text card). slideImgs are the loaded screenshots for the focused
         // slider; slideCount adapts to however many a project actually has.
@@ -669,6 +682,7 @@ export default function CaveWebGL() {
       if (st.viewingIndex < 0) return;
       const n = panels[st.viewingIndex].slideCount;
       st.viewingSlide = (st.viewingSlide + delta + n) % n;
+      st.viewZoom = 1; st.viewPanX = 0; st.viewPanY = 0; // each slide starts fitted
       drawSlide(panels[st.viewingIndex], st.viewingSlide);
     }
 
@@ -713,26 +727,84 @@ export default function CaveWebGL() {
     }
 
     // ─── SCROLL ───
+    const ZOOM_MIN = 1, ZOOM_MAX = 4;
     const onWheel = (e) => {
       e.preventDefault();
-      if (stateRef.current.mode !== "walking") return;
+      const st = stateRef.current;
+      if (st.mode === "viewing") {
+        // Scroll up = zoom in. Exponential so it feels even across the range.
+        const next = st.viewZoom * Math.exp(-e.deltaY * 0.0015);
+        st.viewZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+        return;
+      }
+      if (st.mode !== "walking") return;
       targetScrollRef.current += e.deltaY * 0.0003;
       targetScrollRef.current = Math.max(0, Math.min(0.97, targetScrollRef.current));
     };
     container.addEventListener("wheel", onWheel, { passive: false });
 
+    // Convert a screen-pixel delta into a world-space pan delta at the panel
+    // plane for the current zoom (used by both mouse drag and touch pan).
+    const worldPerPixel = () => {
+      const st = stateRef.current;
+      const dist = st.baseDist / st.viewZoom;
+      const halfFov = THREE.MathUtils.degToRad(camera.fov) / 2;
+      return (2 * dist * Math.tan(halfFov)) / renderer.domElement.clientHeight;
+    };
+
     let touchY = 0;
-    const onTouchStart = (e) => { touchY = e.touches[0].clientY; };
+    let pinchStartDist = 0, pinchStartZoom = 1;
+    let panLastX = 0, panLastY = 0, touchPanning = false;
+    const touchSpan = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const onTouchStart = (e) => {
+      const st = stateRef.current;
+      if (st.mode === "viewing") {
+        if (e.touches.length === 2) {
+          pinchStartDist = touchSpan(e.touches);
+          pinchStartZoom = st.viewZoom;
+          touchPanning = false;
+        } else if (e.touches.length === 1) {
+          panLastX = e.touches[0].clientX;
+          panLastY = e.touches[0].clientY;
+          touchPanning = st.viewZoom > 1.01; // only pan once zoomed in
+        }
+        return;
+      }
+      touchY = e.touches[0].clientY;
+    };
     const onTouchMove = (e) => {
+      const st = stateRef.current;
+      if (st.mode === "viewing") {
+        if (e.touches.length === 2 && pinchStartDist > 0) {
+          e.preventDefault();
+          const ratio = touchSpan(e.touches) / pinchStartDist;
+          st.viewZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, pinchStartZoom * ratio));
+        } else if (e.touches.length === 1 && touchPanning) {
+          e.preventDefault();
+          const t = e.touches[0];
+          const perPx = worldPerPixel();
+          st.viewPanX -= (t.clientX - panLastX) * perPx; // content follows finger
+          st.viewPanY += (t.clientY - panLastY) * perPx;
+          panLastX = t.clientX;
+          panLastY = t.clientY;
+        }
+        return;
+      }
+      if (st.mode !== "walking") return;
       e.preventDefault();
-      if (stateRef.current.mode !== "walking") return;
       const dy = touchY - e.touches[0].clientY;
       touchY = e.touches[0].clientY;
       targetScrollRef.current += dy * 0.0008;
       targetScrollRef.current = Math.max(0, Math.min(0.97, targetScrollRef.current));
     };
+    const onTouchEnd = (e) => {
+      if (e.touches.length < 2) pinchStartDist = 0;
+      if (e.touches.length === 0) touchPanning = false;
+    };
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
+    container.addEventListener("touchend", onTouchEnd, { passive: true });
 
     // ─── CLICK TO FOCUS / NAVIGATE SLIDES ───
     const onClick = (e) => {
@@ -745,7 +817,9 @@ export default function CaveWebGL() {
       raycaster.setFromCamera(mouse, camera);
 
       // While viewing, click the panel's left/right third to change slides.
+      // When zoomed in, clicks are reserved for panning, so ignore them here.
       if (st.mode === "viewing") {
+        if (st.viewZoom > 1.01) return;
         const panel = panels[st.viewingIndex];
         if (panel) {
           const hit = raycaster.intersectObject(panel.mesh, false)[0];
@@ -780,6 +854,10 @@ export default function CaveWebGL() {
         st.camTarget.y = panel.mesh.position.y;
         st.lookTarget.copy(panel.mesh.position);
 
+        // Start fitted; the wheel/pinch can zoom in from here.
+        st.baseDist = dist;
+        st.viewZoom = 1; st.viewPanX = 0; st.viewPanY = 0;
+
         st.mode = "transitioning";
         st.viewingIndex = idx;
         st.transitionProgress = 0;
@@ -808,15 +886,42 @@ export default function CaveWebGL() {
     };
     renderer.domElement.addEventListener("click", onClick);
 
-    // ─── HOVER DETECTION ───
+    // ─── HOVER DETECTION + DRAG-TO-PAN ───
+    let dragging = false, dragLastX = 0, dragLastY = 0;
+    const onMouseDown = (e) => {
+      const st = stateRef.current;
+      if (st.mode === "viewing" && st.viewZoom > 1.01) {
+        dragging = true;
+        dragLastX = e.clientX;
+        dragLastY = e.clientY;
+        setCursorStyle("grabbing");
+      }
+    };
+    const onMouseUp = () => {
+      if (dragging) {
+        dragging = false;
+        setCursorStyle("grab");
+      }
+    };
+
     const onMouseMove = (e) => {
       const st = stateRef.current;
       const rect = renderer.domElement.getBoundingClientRect();
       mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
-      // While viewing, show a pointer over the panel's left/right arrow zones.
+      // While viewing: drag pans (when zoomed); otherwise show a pointer over the
+      // panel's left/right slide-arrow zones.
       if (st.mode === "viewing") {
+        if (dragging) {
+          const perPx = worldPerPixel();
+          st.viewPanX -= (e.clientX - dragLastX) * perPx; // content follows cursor
+          st.viewPanY += (e.clientY - dragLastY) * perPx;
+          dragLastX = e.clientX;
+          dragLastY = e.clientY;
+          return;
+        }
+        if (st.viewZoom > 1.01) { setCursorStyle("grab"); return; }
         raycaster.setFromCamera(mouse, camera);
         const panel = panels[st.viewingIndex];
         const hit = panel ? raycaster.intersectObject(panel.mesh, false)[0] : null;
@@ -836,6 +941,15 @@ export default function CaveWebGL() {
       }
     };
     renderer.domElement.addEventListener("mousemove", onMouseMove);
+    renderer.domElement.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mouseup", onMouseUp);
+
+    // Double-click / double-tap resets the zoom back to a fitted view.
+    const onDblClick = () => {
+      const st = stateRef.current;
+      if (st.mode === "viewing") { st.viewZoom = 1; st.viewPanX = 0; st.viewPanY = 0; }
+    };
+    renderer.domElement.addEventListener("dblclick", onDblClick);
 
     // ─── KEYBOARD (return + slide navigation) ───
     const onKeyDown = (e) => {
@@ -864,6 +978,7 @@ export default function CaveWebGL() {
         exitClickedRef.current = false;
         st.mode = "transitioning";
         st.transitionProgress = 0;
+        st.viewZoom = 1; st.viewPanX = 0; st.viewPanY = 0;
 
         // Swap targets: go back to path
         const returnPos = cavePath.getPointAt(Math.max(0.005, Math.min(0.995, st.returnScrollT)));
@@ -924,12 +1039,29 @@ export default function CaveWebGL() {
         }
       }
       else if (st.mode === "viewing") {
-        // Subtle idle sway
-        const swayX = Math.sin(time * 0.3) * 0.03;
-        const swayY = Math.cos(time * 0.4) * 0.02;
-        camera.position.x = st.camTarget.x + swayX;
-        camera.position.y = st.camTarget.y + swayY;
-        camera.lookAt(panels[st.viewingIndex].mesh.position);
+        const panel = panels[st.viewingIndex];
+        const dist = st.baseDist / st.viewZoom;
+
+        // Clamp the pan so the view never slides past the image edges.
+        const halfFov = THREE.MathUtils.degToRad(camera.fov) / 2;
+        const visH = 2 * dist * Math.tan(halfFov);
+        const visW = visH * camera.aspect;
+        const maxPanX = Math.max(0, (panel.size.w - visW) / 2);
+        const maxPanY = Math.max(0, (panel.size.h - visH) / 2);
+        st.viewPanX = Math.max(-maxPanX, Math.min(maxPanX, st.viewPanX));
+        st.viewPanY = Math.max(-maxPanY, Math.min(maxPanY, st.viewPanY));
+
+        // Look at the panned point on the panel; sit `dist` in front of it.
+        const focus = tmpLook.copy(panel.mesh.position)
+          .addScaledVector(panel.axisRight, st.viewPanX)
+          .addScaledVector(panel.axisUp, st.viewPanY);
+
+        // Hold steady once the visitor is inspecting (zoomed); otherwise sway idly.
+        const sway = st.viewZoom > 1.01 ? 0 : 1;
+        camera.position.copy(focus).addScaledVector(panel.panelNormal, dist);
+        camera.position.x += Math.sin(time * 0.3) * 0.03 * sway;
+        camera.position.y += Math.cos(time * 0.4) * 0.02 * sway;
+        camera.lookAt(focus);
       }
 
       // ─── END-OF-CAVE CONTACT REVEAL ───
@@ -1044,15 +1176,19 @@ export default function CaveWebGL() {
       container.removeEventListener("wheel", onWheel);
       container.removeEventListener("touchstart", onTouchStart);
       container.removeEventListener("touchmove", onTouchMove);
+      container.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("mouseup", onMouseUp);
       renderer.domElement.removeEventListener("click", onClick);
       renderer.domElement.removeEventListener("mousemove", onMouseMove);
+      renderer.domElement.removeEventListener("mousedown", onMouseDown);
+      renderer.domElement.removeEventListener("dblclick", onDblClick);
       renderer.dispose();
       if (container.contains(renderer.domElement)) container.removeChild(renderer.domElement);
     };
   }, []);
 
   return (
-    <div style={{ width: "100%", height: "100vh", position: "relative", background: "#050302" }}>
+    <div style={{ width: "100svw", height: "100svh", position: "relative", background: "#050302" }}>
       <div ref={mountRef} style={{ width: "100%", height: "100%", cursor: cursorStyle }} />
 
       {/* Exit button */}
@@ -1125,6 +1261,29 @@ export default function CaveWebGL() {
           <span>LAUNCH PROJECT</span>
           <span style={{ fontSize: 16 }}>↗</span>
         </button>
+      )}
+
+      {/* Zoom hint while examining a panel */}
+      {showExit && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: 30,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 18,
+            pointerEvents: "none",
+            fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
+            fontSize: 11,
+            letterSpacing: "0.04em",
+            color: `${viewingProject?.color || "#e8d5a8"}88`,
+            textTransform: "uppercase",
+            textShadow: "0 1px 6px rgba(0,0,0,0.8)",
+            whiteSpace: "nowrap",
+          }}
+        >
+          Scroll / pinch to zoom · drag to pan · double-tap to reset
+        </div>
       )}
 
       {/* End-of-cave contact reveal */}

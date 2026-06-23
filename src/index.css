@@ -8,8 +8,13 @@
 html,
 body,
 #root {
-  width: 100%;
-  height: 100%;
+  /* Fall back to the large viewport units, then pin to the small viewport so the
+     scene fits the always-visible area on mobile (esp. landscape, where the
+     browser chrome would otherwise push the canvas off-screen). */
+  width: 100vw;
+  width: 100svw;
+  height: 100vh;
+  height: 100svh;
   background: #050302;
   overflow: hidden;
 }
