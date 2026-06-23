@@ -1,7 +1,16 @@
+@font-face {
+  font-family: "Newake";
+  src: url("/fonts/Newake-Font-Demo.otf") format("opentype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+  letter-spacing: normal;
 }
 
 html,
@@ -14,7 +23,7 @@ body,
 }
 
 body {
-  font-family: Georgia, serif;
+  font-family: "Newake", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
